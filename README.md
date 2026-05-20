@@ -42,7 +42,7 @@ copilot-studio-agent  (chain)
 | `TopicAction` | customEvents | `tool` run nested under its topic | Full |
 | `AgentStarted` / `AgentCompleted` | customEvents | `chain` run tagged `subagent`, parented under the `*.agent.*` dispatching topic | Inputs full. **Outputs inferred** from next `BotMessageSend` (metadata flag: `output_inferred = "next_bot_message_send"`). |
 | Connector calls (MCP, Power Automate, HTTP) | **dependencies** (`type=='Connector'`) | `tool` run with `name=connector_name`, parented under the topic active at call time | Skeleton only — timing + status + HTTP code. **No input args, no output payload** (those live in Dataverse `conversationtranscript`). |
-| Knowledge source queries | **none** | Synthetic `retriever` run named `knowledge-source` with parsed citations as documents | **Inferred** from `[start_cite]URL[end_cite]` and `[N]: URL "title"` markers in `BotMessageSend.text` (metadata flag: `inferred_from = "response_text"`). |
+| Knowledge source queries | **none** | Synthetic `retriever` run named `knowledge-source` with parsed citations as documents | **Inferred** from `[N]: URL "title"` markdown-footnote citations in `BotMessageSend.text` (metadata flag: `inferred_from = "footnote_citations"`). Inline `[start_cite]URL[end_cite]` markers are kept on the root's `outputs.citations` but do NOT trigger a retriever — those come from tool output, not retrieval. |
 | `GenerativeAnswers` (classic topics) | customEvents | Included in `EVENT_NAMES` defensively — emit a custom shape if your agent uses classic Generative Answers nodes | Whatever the event carries |
 | Token / cost metrics | **none** | n/a | Copilot Studio bills in [Copilot Credits](https://learn.microsoft.com/microsoft-copilot-studio/requirements-messages-management), not tokens. LangSmith cost dashboards will be empty unless you use BYO-LLM. |
 
@@ -191,9 +191,9 @@ DEPENDENCY_HANDLERS["my-power-automate-flow"] = lambda dep: {
 }
 ```
 
-### 2. Different citation format → `_extract_citations`
+### 2. Different citation format → `_extract_*_citations` + `_all_citations`
 
-If your knowledge source emits citations in a different shape (custom adaptive cards, SharePoint Doc IDs, internal `<cite>` tags), add a regex to `_extract_citations` returning `{source, title?}` dicts. The retriever emission logic doesn't change.
+If your knowledge source emits citations in a different shape (custom adaptive cards, SharePoint Doc IDs, internal `<cite>` tags), add a new regex constant near `_RE_CITE_INLINE` / `_RE_CITE_FOOTNOTE`, write a sibling `_extract_*_citations` function returning `{source, format, title?}` dicts, and merge it into `_all_citations`. Then decide whether your new format triggers the synthetic `knowledge-source` retriever — currently only `_extract_footnote_citations` does, because that's Copilot Studio's native knowledge-source rendering.
 
 ### 3. Different topic-naming convention → `_short_topic_name`
 
@@ -219,7 +219,7 @@ Application Insights is the *near-real-time skeleton*. The *full* Copilot Studio
 |---|---|---|---|
 | **Real input args + output payloads for connector / MCP tool calls** | `conversationtranscript.Content` (Bot Framework activity array) — look for `valueType` of `Activity` + tool invocation/result activities | Skeleton tool runs (timing + status only) | Populate `inputs` and `outputs` with the actual JSON args and returned payload |
 | **Actual generated text for subagents** | `conversationtranscript.Content` — full subagent activity stream | `outputs.summary` heuristically paired from next `BotMessageSend` (`metadata.output_inferred = "next_bot_message_send"`) | Replace with the canonical `AgentOutputs.Summary` value; clear the inferred flag |
-| **Knowledge-source query and retrieved chunks** | `conversationtranscript.Content` — Enhanced Transcripts adds `valueType=NodeTraceData` activities per node with retrieval scores and chunk IDs | Synthetic retriever reconstructed from citations in response text (`metadata.inferred_from = "response_text"`) | Replace `documents[]` with the real retrieved chunks (page_content = actual chunk text, metadata.score, chunk_id, source) |
+| **Knowledge-source query and retrieved chunks** | `conversationtranscript.Content` — Enhanced Transcripts adds `valueType=NodeTraceData` activities per node with retrieval scores and chunk IDs | Synthetic retriever reconstructed from footnote citations in response text (`metadata.inferred_from = "footnote_citations"`) | Replace `documents[]` with the real retrieved chunks (page_content = actual chunk text, metadata.score, chunk_id, source) |
 | **Thumbs up/down feedback + free-text comments** | `conversationtranscript.Content` — activities of `valueType=Reaction` with `value.reactionType` (`ThumbsUp` / `ThumbsDown`) and an optional comment | Not captured at all | Post via LangSmith's [`client.create_feedback()`](https://docs.langchain.com/langsmith/manage-feedback) API, keyed off the root run's `copilot_activity_id` |
 | **CSAT scores** | `conversationtranscript.CustomerSatisfaction` and end-of-session survey activities | Not captured | Post as `key="csat"` feedback on the thread's last root run |
 | **Agent definition** (system prompt, knowledge sources, available tools, topics) | `bot` and `botcomponent` tables — `ComponentType` enum distinguishes topics (0/9), custom GPT instructions (15), knowledge sources (16), and Copilot settings (18) | Not captured | Attach the agent's system prompt + tool/topic catalog as thread-level metadata on every root run, so you can see *what the agent was allowed to do* alongside what it *actually* did |
@@ -271,7 +271,7 @@ A skeleton for stage 2 isn't in this repo yet — when you build it, keep the de
 ## Design tradeoffs & known limitations
 
 - **MCP / connector tool runs are skeleton-only.** App Insights `dependencies` doesn't carry the tool's input args or output payload — those live in Dataverse `conversationtranscript`. You see *that* a connector fired, *how slow* it was, and *whether* it succeeded, but not what was sent. If you need payload depth, the two-stage pattern is: this script for the near-real-time skeleton + a second job that reads `conversationtranscript` ~30 min later and enriches the same LangSmith runs.
-- **Knowledge-source retriever runs are reconstructed from response text.** Copilot Studio doesn't emit a discrete event for knowledge queries in agent-orchestration mode; we infer the query (the user's message) and the documents (citation URLs in the response). `metadata.inferred_from = "response_text"` flags this clearly.
+- **Knowledge-source retriever runs are reconstructed from response text.** Copilot Studio doesn't emit a discrete event for knowledge queries in agent-orchestration mode; we infer the query (the user's message) and the documents (footnote citation URLs in the response). `metadata.inferred_from = "footnote_citations"` flags this clearly. Inline `[start_cite]URL[end_cite]` markers — which come from tool output, not retrieval — do NOT produce a retriever run; they only appear in the root's `outputs.citations`.
 - **Subagent output is paired heuristically.** `AgentCompleted.AgentOutputs` only contains the output *schema*, not the generated value. The next `BotMessageSend` (empirically ~3ms later) is used as the subagent's output. `metadata.output_inferred = "next_bot_message_send"` flags this.
 - **LangSmith's ±24h `start_time` ingest limit.** Multipart trace ingest hard-rejects runs older than 24h. The `--shift-to-now` test flag works around this for one-shot validation against historical sample data; do **not** use it in production. Hourly cron with 60-minute lookback stays comfortably inside the limit.
 - **No token / cost metrics.** Copilot Studio bills in Copilot Credits, not tokens. LangSmith cost dashboards will stay empty unless your agent uses BYO-LLM (where the LLM provider emits token telemetry on its own).
@@ -285,9 +285,3 @@ A skeleton for stage 2 isn't in this repo yet — when you build it, keep the de
 - **Async error handling.** LangSmith's SDK enqueues ingest in a background thread and historically swallowed rejections as `warning`-level log lines. The script wires up `Client(tracing_error_callback=...)` + a `client.flush()` barrier so rejections surface in the exit code. If `success == 0 and failed > 0`, the script exits 1.
 - **Time window strategy.** App Insights has 2–5 minute ingestion lag. Default `--lookback-minutes 60` smooths over that. If you reduce lookback for lower latency, accept some events will be missed on edge boundaries; the next run will pick them up (idempotency handles dupes).
 - **Excluding test canvas runs.** `DesignMode=='True'` is excluded by default. The `copilot_design_mode` metadata field is preserved on every run anyway, so you can filter the inverse in LangSmith if you need to.
-
----
-
-## License & scope
-
-This is intentionally a single file. The point is for someone to read it in one sitting, copy it, and adapt 1–2 spots for their own agent. Don't add abstractions, frameworks, or packaging — that's what kills reference patterns.
