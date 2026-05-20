@@ -6,6 +6,41 @@ It targets the second-class observability gap many teams hit with Copilot Studio
 
 ---
 
+## Prerequisites
+
+This script *consumes* telemetry; it doesn't generate it. Before running, you need:
+
+1. **A Copilot Studio agent.** Any agent will do — topics-only, generative-orchestration with knowledge/tools/subagents, or a mix. The richer the agent, the more interesting the resulting trace.
+2. **An Azure Application Insights resource.** Create one in the Azure Portal (free tier works for development). You'll need its full resource ID and a principal with `Reader` on it.
+3. **The agent wired to App Insights.** In Copilot Studio, open the agent's **Settings → Advanced**, paste the App Insights **Connection string** into the *Application Insights* section, and enable *Log activities* (and optionally *Log sensitive Activity properties* so user/bot message text is included). Microsoft's walkthrough: [Capture telemetry with Application Insights](https://learn.microsoft.com/microsoft-copilot-studio/advanced-bot-framework-composer-capture-telemetry).
+4. **A LangSmith account.** Grab an API key from the [LangSmith UI](https://smith.langchain.com) → *Settings*.
+
+Once those are in place, exercise the agent a few times (canvas test or a deployed channel) so there's something to ingest, then continue below.
+
+---
+
+## Quick run
+
+```bash
+# 1. Install deps (one-time)
+uv sync
+
+# 2. Configure
+cp .env.example .env
+#    then fill in LANGSMITH_API_KEY and APPINSIGHTS_RESOURCE_ID
+az login                       # so DefaultAzureCredential can reach App Insights
+
+# 3. Inspect what would be ingested (no LangSmith write)
+uv run copilot_studio_to_langsmith.py --dry-run --lookback-minutes 60
+
+# 4. Actually ingest
+uv run copilot_studio_to_langsmith.py --lookback-minutes 60
+```
+
+If your test-canvas conversations aren't showing up, add `INCLUDE_DESIGN_MODE=true` to `.env` — production-channel-only is the default. See [Running it](#running-it) for the full reference.
+
+---
+
 ## What you'll see in LangSmith
 
 ![LangSmith trace view after ingestion — copilot-studio project showing a crc5b_testagent thread with nested langchain-mcp-tool children and the user/bot turn panel](assets/copilotstudio-langsmith-ingest.png)
