@@ -5,7 +5,7 @@ description = "Reference pattern for ingesting Microsoft Copilot Studio telemetr
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
-    "langsmith>=0.8.0",
+    "langsmith>=0.8.18",
     "azure-identity>=1.17.0",
     "azure-monitor-query>=2.0.0",
     "python-dotenv>=1.0.0",
